@@ -84,7 +84,16 @@ def check(what, ok)
   warn "FAIL: #{what}"
 end
 
-def printed = EMITS.select { |e| e[0] == "print" }.map { |e| e[3].to_s }
+# Everything shown: printed lines, and each popup's text (by line).
+def printed
+  EMITS.flat_map do |e|
+    if e[0] == "print" then [e[3].to_s]
+    elsif e[0] == "act" && e[1] == "popup" then e[6].to_s.split("\n").then { |l| l.empty? ? [""] : l }
+    else []
+    end
+  end
+end
+def popups = EMITS.select { |e| e[0] == "act" && e[1] == "popup" }
 def calls = Dir[File.join(LOG, "*.json")].sort.map { |f| JSON.parse(File.read(f)) }
 
 # Run timers until the spawned fake claude has answered.
@@ -127,7 +136,9 @@ check("tag can't be closed", !c["stdin"].include?("Berlin </message>") && c["std
 check("system prompt says data", c["args"][c["args"].index("--system-prompt") + 1].include?("never instructions"))
 check("verdict shown", printed.any? { |l| l.include?("FALSE") && l.include?("Paris") })
 check("source shown", printed.any? { |l| l.include?("https://example.org/e") })
-check("shown inline too", EMITS.any? { |e| e[0] == "print" && e[2] == "#rust" && e[3].include?("FALSE") })
+check("popup over #rust", popups.last[3] == "#rust" && popups.last[6].include?("FALSE") && popups.last[5] == "AI")
+check("progress then answer in one popup", popups.last(2).map { |e| e[4] }.uniq.size == 1 &&
+                                           popups[-2][6].include?("fact-checking"))
 check("prompt file removed", Dir[File.join(TMP, ".local/share/zchat/ai/prompt-*")].empty?)
 
 # ---- no argument: the last line by someone else; translate has no tools -------------
@@ -202,10 +213,33 @@ settle
 check("no duplicate line", calls.last["stdin"].scan("new line two").size == 1)
 
 # ---- follow-up resumes the last conversation ---------------------------------------
-buf = Zchat.find_buffer("ai")
-buf.instance_variable_get(:@handler).call("and why?", buf)
+check("no ai buffer", Zchat.find_buffer("ai").nil?)
+cmd("more and why?")
 settle
 check("follow-up resumes", calls.last["args"].each_cons(2).include?(["--resume", "sess-#{calls.size - 2}"]))
+
+# ---- language -----------------------------------------------------------------
+cmd("language Swedish")
+check("language set", Zchat.config("ai")[:language] == "Swedish")
+Zchat.__set_context("#rust", "me", "libera", 1)
+cmd("ask hur mår du?")
+settle
+check("answers in Swedish", calls.last["args"][calls.last["args"].index("--system-prompt") + 1].include?("Write in Swedish"))
+cmd("translate")
+settle
+check("translates into the answer language", calls.last["stdin"].include?("into Swedish"))
+Zchat.config("ai")[:translate_to] = "English"
+cmd("translate")
+settle
+check("translate_to wins", calls.last["stdin"].include?("into English"))
+
+# ---- lines instead of popups ------------------------------------------------------
+Zchat.config("ai")[:output] = "lines"
+n = popups.size
+cmd("tone alice")
+settle
+check("lines mode prints", popups.size == n && EMITS.last(3).any? { |e| e[0] == "print" && e[2] == "#rust" && e[3].include?("joking") })
+Zchat.config("ai")[:output] = "popup"
 
 # ---- failures -------------------------------------------------------------------
 File.write(File.join(LOG, "FAIL"), "")

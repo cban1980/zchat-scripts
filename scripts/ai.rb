@@ -11,11 +11,14 @@
 #   /ai who <nick>             what this nick has been saying lately
 #   /ai catchup [all|N]        summarize what you missed here (all: every
 #                              buffer), or the last N lines
-#   /ai ask <question>         ask anything; answers go to the "ai" buffer
+#   /ai ask <question>         ask anything
+#   /ai more <question>        a follow-up question about the last answer
+#   /ai language [name]        the language answers are written in
 #   /ai status | cancel | settings | help
 #
-# Right-click selected text, a nick, a link or a channel → AI. In the "ai"
-# buffer, type a follow-up question about the last answer.
+# Answers appear in a popup over the chat (q or Esc closes it) on a zchat
+# with Zchat.popup, otherwise as lines in the buffer. Right-click selected
+# text, a nick, a link or a channel → AI.
 #
 # Catching up after zchat was closed needs bouncer mode and a zchat with
 # the :backlog event; the rest works with any zchat that runs scripts.
@@ -39,17 +42,18 @@ cfg.declare(:claude_command, "", "Claude Code command (empty = find `claude`)")
 cfg.declare(:model, "", "Model (empty = the agent's default)")
 cfg.declare(:effort, "medium", "Effort for fact-checks, questions and catch-ups",
             choices: %w[low medium high xhigh max])
-cfg.declare(:language, "English", "Language for answers and translations")
+cfg.declare(:language, "English", "Language answers are written in (e.g. Swedish)")
+cfg.declare(:translate_to, "", "Translate into (empty = the answer language)")
 cfg.declare(:timeout, 180, "Seconds before a request is given up")
 cfg.declare(:max_jobs, 3, "Requests running at a time")
 cfg.declare(:context_lines, 15, "Earlier lines sent along as context")
 cfg.declare(:keep_lines, 2000, "Lines remembered per buffer (in memory only)")
 cfg.declare(:catchup_max_lines, 1500, "Most lines one catch-up sends")
-cfg.declare(:show_inline, true, "Also show answers in the buffer they are about")
+cfg.declare(:output, "popup", "Show answers in a popup or as lines in the buffer", choices: %w[popup lines])
 cfg.declare(:announce_missed, true, "After attaching to the bouncer, say what you missed")
 cfg.declare(:auto_catchup, false, "After attaching, summarize what you missed straight away")
 cfg.declare(:include_queries, false, "Include private messages in /ai catchup all")
-cfg.declare(:follow_ups, true, "Keep conversations so the ai buffer can ask follow-ups")
+cfg.declare(:follow_ups, true, "Keep conversations so /ai more can ask follow-ups")
 cfg.declare(:exclude, "", "Never send these buffers (space separated, e.g. #private alice)")
 
 workdir = File.join(Dir.home, ".local", "share", "zchat", "ai")
@@ -124,14 +128,17 @@ end
 
 # ---- the "ai" buffer and output ---------------------------------------------
 
-follow_up = nil
-aibuf = Zchat.buffer("ai") { |line, _buf| follow_up&.call(line) }
-
+# Output: one popup per buffer (each update replaces it, so "checking…"
+# turns into the answer), or lines printed in the buffer.
+popups = Zchat.respond_to?(:popup)
 show = lambda do |lines, where = nil|
   lines = Array(lines).flat_map { |l| l.to_s.split("\n") }.reject { |l| l.strip.empty? }
-  lines.each { |l| aibuf.print(l) }
-  if where && cfg[:show_inline] && !where[1].to_s.casecmp?("ai")
-    network, buf = where
+  network, buf = where || [Zchat.network, Zchat.current_buffer]
+  if popups && cfg[:output] == "popup"
+    body = lines.map { |l| l.delete_prefix(pfx).delete_prefix(" ") }
+    Zchat.popup(body.join("\n"), title: "AI", id: "ai:#{network}:#{buf.to_s.downcase}",
+                buffer: buf, network: network)
+  else
     lines.each { |l| Zchat.print(l, buffer: buf, network: network) }
   end
 end
@@ -357,8 +364,10 @@ end
 translate = lambda do |network, buf, arg, mode = :auto|
   with_subject.(network, buf, arg, mode) do |s|
     where = [network, buf]
+    target = cfg[:translate_to].to_s.strip
+    target = cfg[:language] if target.empty?
     prompt = <<~TXT
-      Translate the message below into #{cfg[:language]}. Keep names, nicks and code as they are. If it already is in #{cfg[:language]}, say so in "translation".
+      Translate the message below into #{target}. Keep names, nicks and code as they are. If it already is in #{target}, say so in "translation".
 
       #{message_block.(s)}
     TXT
@@ -436,29 +445,29 @@ end
 ask_question = lambda do |question, where = nil|
   question = question.to_s.strip
   next fail_msg.("usage: /ai ask <question>", where) if question.empty?
-  aibuf.print("#{pfx} \x02you:\x0F #{question}")
+  show.(["#{pfx} \x0314#{question[0, 200]}…\x0F"], where)
   prompt = <<~TXT
     The user asks (search the web if the answer may have changed or you aren't sure):
     #{question}
   TXT
   ask_ai.(task: "ask", prompt: prompt, schema: obj.({ "answer" => str, "sources" => sources_schema }),
           tools: web, effort: cfg[:effort]) do |a|
-    show.(["#{pfx} #{clean.(a['answer'])}", *print_sources.(a["sources"])], where)
+    show.(["#{pfx} \x02#{question[0, 200]}\x0F", "#{pfx} #{clean.(a['answer'])}", *print_sources.(a["sources"])], where)
   end
 end
 
-follow_up = lambda do |line|
+follow_up = lambda do |line, where = nil|
   line = line.to_s.strip
-  next if line.empty?
-  next ask_question.(line) unless last_session
-  aibuf.print("#{pfx} \x02you:\x0F #{line}")
+  next fail_msg.("usage: /ai more <question>", where) if line.empty?
+  next ask_question.(line, where) unless last_session
+  show.(["#{pfx} \x0314#{line[0, 200]}…\x0F"], where)
   prompt = <<~TXT
     Follow-up from the user about your last answer (search the web if you need to):
     #{line}
   TXT
   ask_ai.(task: "follow-up", prompt: prompt, schema: obj.({ "answer" => str, "sources" => sources_schema }),
-          tools: web, effort: cfg[:effort], resume: last_session) do |a|
-    show.(["#{pfx} #{clean.(a['answer'])}", *print_sources.(a["sources"])])
+          tools: web, effort: cfg[:effort], resume: last_session, where: where) do |a|
+    show.(["#{pfx} \x02#{line[0, 200]}\x0F", "#{pfx} #{clean.(a['answer'])}", *print_sources.(a["sources"])], where)
   end
 end
 
@@ -600,7 +609,6 @@ Zchat.on(:backlog_done) do |_ev|
     since = away_since ? Time.at(away_since).strftime("%a %H:%M") : "?"
     parts = keys.sort_by { |k| -missed[k].size }.first(8).map { |k| "#{names[k].last} #{missed[k].size}" }
     msg = "#{pfx} missed since #{since}: #{parts.join(', ')}#{keys.size > 8 ? ', …' : ''} — /ai catchup (here) or /ai catchup all"
-    aibuf.print(msg)
     Zchat.print(msg)
   end
   catchup.(nil, "ai", "all") if cfg[:auto_catchup]
@@ -627,7 +635,9 @@ help_text = <<~TXT
   /ai tone [nick|text]       how is it meant?
   /ai who <nick>             what this nick has been saying
   /ai catchup [all|N]        what you missed here (all: everywhere), or the last N lines
-  /ai ask <question>         ask anything (answers in the ai buffer; type there for follow-ups)
+  /ai ask <question>         ask anything
+  /ai more <question>        follow-up on the last answer
+  /ai language [name]        answer language (now: %s)
   /ai status | cancel | settings
 TXT
 
@@ -646,7 +656,7 @@ status = lambda do
   show.(lines)
 end
 
-Zchat.command("ai", "/ai check|explain|translate|tone|who|catchup|ask|status|cancel|settings — private AI helper") do |args, ctx|
+Zchat.command("ai", "/ai check|explain|translate|tone|who|catchup|ask|more|language|status|cancel|settings — private AI helper") do |args, ctx|
   sub, rest = args.to_s.strip.split(/\s+/, 2)
   network = ctx[:network]
   buf = ctx[:buffer]
@@ -663,7 +673,18 @@ Zchat.command("ai", "/ai check|explain|translate|tone|who|catchup|ask|status|can
     jobs.each_key { |pid| Process.kill("TERM", pid) rescue nil }
     show.(["#{pfx} cancelled #{jobs.size} request(s)"])
   when "settings" then Zchat.open_settings
-  else help_text.each_line { |l| Zchat.print("#{pfx} #{l.chomp}") }
+  when "more", "followup", "follow-up" then follow_up.(rest, [network, buf])
+  when "language", "lang"
+    name = rest.to_s.strip
+    if name.empty?
+      show.(["#{pfx} answers are written in #{cfg[:language]}" \
+             "#{cfg[:translate_to].to_s.strip.empty? ? '' : "; translations go into #{cfg[:translate_to]}"}" \
+             " — /ai language <name> changes it"], [network, buf])
+    else
+      cfg[:language] = name
+      show.(["#{pfx} answers will be written in #{name}"], [network, buf])
+    end
+  else show.((help_text % cfg[:language]).lines.map { |l| "#{pfx} #{l.chomp}" }, [network, buf])
   end
 end
 

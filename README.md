@@ -40,12 +40,13 @@ ln -s ~/Work/zchat-scripts/scripts/*.rb ~/.local/share/zchat/scripts/
 
 ## ai.rb
 
-Runs the AI agent installed on your machine, [Claude Code](https://claude.com/claude-code) (`claude -p`), in the background with your existing login: no API key to set up. Everything it writes is shown only to you, in an **ai** buffer and (setting `show_inline`) under the line it is about.
+Runs the AI agent installed on your machine, [Claude Code](https://claude.com/claude-code) (`claude -p`), in the background with your existing login: no API key to set up. Everything it writes is shown only to you: in a popup over the chat that **q** or **Esc** closes (zchat with `Zchat.popup`), or as lines in the buffer (older zchat, or setting `output = lines`).
 
 - `/ai check [nick|text]`: fact-check a nick's last message, or any claim. It searches the web and gives a verdict (true, misleading, false, unverifiable, opinion…), a short explanation and the sources it used.
 - `/ai explain`, `/ai translate`, `/ai tone` (`[nick|text]`), `/ai who <nick>`.
 - `/ai catchup`: what you missed in this buffer while zchat was closed; `/ai catchup all` for every channel; `/ai catchup 200` for the last 200 lines.
-- `/ai ask <question>`; type in the **ai** buffer for follow-up questions.
+- `/ai ask <question>`; `/ai more <question>` follows up on the last answer.
+- `/ai language <name>` sets the language answers are written in (e.g. `/ai language Swedish`); `translate_to` in the settings, if set, is where translations go instead.
 - Right-click selected text, a nick, a link (summarize / is it safe?) or a channel → **AI**.
 - `/ai status` shows the agent it found, what is running and what it has used; `/ai cancel`; `/ai settings`.
 
