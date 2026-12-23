@@ -38,7 +38,7 @@ ln -s ~/Work/zchat-scripts/scripts/*.rb ~/.local/share/zchat/scripts/
 | `url_titles.rb` | Prints the title of links posted in channels, fetched in the background with curl. |
 
 The scripting API (`Zchat.register`, hooks, settings, menus) is described
-in zchat's README, under "Scripting".
+in zchat's README, under "Scripting with Ruby".
 
 ## License
 
