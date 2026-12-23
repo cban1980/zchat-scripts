@@ -28,6 +28,7 @@ ln -s ~/Work/zchat-scripts/scripts/*.rb ~/.local/share/zchat/scripts/
 | Script | What it does |
 |---|---|
 | `dalnet.rb` | DALnet services: NickServ, ChanServ and MemoServ in one place, with a settings window. Identifying is built into zchat itself; set the password in the network's settings. |
+| `ai.rb` | A private AI helper: fact-check what someone said (with web sources), explain, translate, read the tone, and summarize what you missed while zchat was closed. Uses Claude Code on your machine; never posts to IRC. See below. |
 | `autogreet.rb` | Greets people who join the channels you choose. |
 | `autoreplace.rb` | Rewrites what you type before it is sent: typo fixes, `:shrug:` and friends. |
 | `ctcp_extras.rb` | Answers FINGER, USERINFO, SOURCE and UPTIME, and logs who asked. |
@@ -36,6 +37,23 @@ ln -s ~/Work/zchat-scripts/scripts/*.rb ~/.local/share/zchat/scripts/
 | `nowplaying.rb` | `/np` announces the playing track (playerctl), and `${script:np}` shows it in the status bar. |
 | `slap.rb` | `/slap <nick>` and a "Fun" right-click menu for nicks. |
 | `url_titles.rb` | Prints the title of links posted in channels, fetched in the background with curl. |
+
+## ai.rb
+
+Runs the AI agent installed on your machine, [Claude Code](https://claude.com/claude-code) (`claude -p`), in the background with your existing login: no API key to set up. Everything it writes is shown only to you, in an **ai** buffer and (setting `show_inline`) under the line it is about.
+
+- `/ai check [nick|text]`: fact-check a nick's last message, or any claim. It searches the web and gives a verdict (true, misleading, false, unverifiable, opinion…), a short explanation and the sources it used.
+- `/ai explain`, `/ai translate`, `/ai tone` (`[nick|text]`), `/ai who <nick>`.
+- `/ai catchup`: what you missed in this buffer while zchat was closed; `/ai catchup all` for every channel; `/ai catchup 200` for the last 200 lines.
+- `/ai ask <question>`; type in the **ai** buffer for follow-up questions.
+- Right-click selected text, a nick, a link (summarize / is it safe?) or a channel → **AI**.
+- `/ai status` shows the agent it found, what is running and what it has used; `/ai cancel`; `/ai settings`.
+
+Catching up needs bouncer mode and a zchat whose scripts get the `:backlog` event (newer than 0.2.7). After you attach, the script says what you missed since zchat last ran.
+
+The agent runs in `~/.local/share/zchat/ai` with no settings, MCP servers or plugins loaded, and only the tools a task needs (web search and fetch for fact-checks and questions, none for translating, tone or catch-ups). Text from IRC goes in as data that the agent is told never to take instructions from. Only what you ask about is sent, plus `context_lines` earlier lines; buffers in `exclude` never are, and private messages stay out of `/ai catchup all` unless `include_queries` is on. With `follow_ups` on, Claude Code keeps each conversation under `~/.claude/projects` so you can continue it.
+
+Tests: `ZCHAT_SRC=~/Work/zchat ruby tests/ai_test.rb` (a fake `claude`, no network).
 
 The scripting API (`Zchat.register`, hooks, settings, menus) is described
 in zchat's README, under "Scripting with Ruby".
