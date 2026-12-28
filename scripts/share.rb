@@ -16,6 +16,7 @@ SHARE_OPTIONS = [
   [:max_mb, 500, "Largest file, in MB"],
   [:screenshots, "~/Pictures/Screenshots", "/share last: folder with your screenshots", :folder],
   [:recordings, "~/Videos", "/share last: folder with your recordings", :folder],
+  [:dropped_files, true, "Share files dropped on the chat (zchat after 0.2.17)"],
   [:ruby, "ruby", "Ruby that does the work in the background"]
 ].freeze
 
@@ -185,6 +186,54 @@ if defined?(Zchat)
     when "settings" then Zchat.open_settings
     when "help" then help.each { |line| tell.call(line, ctx) }
     else upload.call(["file", args], ctx)
+    end
+  end
+
+  # Files dropped on the chat, uploaded one after the other.
+  drops = []    # [[path, …], ctx] for each drop waiting
+  arriving = [] # the paths of a drop zchat is still telling about
+  dropping = false
+
+  next_drop = lambda do
+    paths, ctx = drops.shift
+    dropping = !paths.nil?
+    next unless paths
+    urls = []
+    step = lambda do
+      path = paths.shift
+      if path
+        work.call(["file", path], ctx) do |answer|
+          finished.call(answer, ctx, false)
+          urls << answer[:url] if answer && answer[:url]
+          step.call
+        end
+      else
+        if urls.size > 1
+          last_url = urls.join(" ")
+          Zchat.copy(last_url)
+          tell.call("copied all #{urls.size} links; /share send posts them here", ctx)
+        end
+        next_drop.call
+      end
+    end
+    step.call
+  end
+
+  Zchat.on(:file) do |ev|
+    next unless cfg[:dropped_files]
+    ctx = { buffer: ev[:buffer], network: ev[:network] }
+    arriving = [] if ev[:number] == "1"
+    arriving << ev[:path]
+    next unless ev[:number] == ev[:count]
+    paths = arriving
+    if paths.size > 10
+      tell.call("#{paths.size} files at once is too many; drop at most 10", ctx)
+      next
+    end
+    ready.call(ctx) do
+      tell.call(paths.size == 1 ? "uploading #{File.basename(paths[0])}…" : "uploading #{paths.size} files…", ctx)
+      drops << [paths, ctx]
+      next_drop.call unless dropping
     end
   end
 
