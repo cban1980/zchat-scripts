@@ -83,6 +83,27 @@ if defined?(Zchat)
     end
   end
 
+  # Folder and web address in two windows, instead of typing in the settings.
+  setup = lambda do |ctx, &after|
+    work.call(["setup"], ctx) do |answer|
+      next unless answer && answer[:folder]
+      cfg[:folder] = answer[:folder]
+      cfg[:url] = answer[:url]
+      tell.call("ready: files go to #{answer[:folder]} and are shown at #{answer[:url]}", ctx)
+      after&.call
+    end
+  end
+
+  # Runs the block, after the setup if that hasn't been done.
+  ready = lambda do |ctx, &block|
+    if cfg[:folder].to_s.empty? || cfg[:url].to_s.empty?
+      tell.call("first, choose the folder your web server shows", ctx)
+      setup.call(ctx, &block)
+    else
+      block.call
+    end
+  end
+
   can_post = lambda do |ctx|
     ok = %i[channel query].include?(kind.call(ctx))
     tell.call("there is nobody to send to in this buffer", ctx) unless ok
@@ -92,20 +113,24 @@ if defined?(Zchat)
   shoot = lambda do |args, ctx|
     send_it = !args.delete("send").nil?
     next if send_it && !can_post.call(ctx)
-    if shooting
-      tell.call("a screenshot is already being taken", ctx)
-      next
-    end
-    shooting = true
-    work.call(["shot", *args], ctx) do |answer|
-      shooting = false
-      finished.call(answer, ctx, send_it)
+    ready.call(ctx) do
+      if shooting
+        tell.call("a screenshot is already being taken", ctx)
+      else
+        shooting = true
+        work.call(["shot", *args], ctx) do |answer|
+          shooting = false
+          finished.call(answer, ctx, send_it)
+        end
+      end
     end
   end
 
   upload = lambda do |args, ctx|
-    tell.call("uploading…", ctx) if args.first == "file"
-    work.call(args, ctx) { |answer| finished.call(answer, ctx, false) }
+    ready.call(ctx) do
+      tell.call("uploading…", ctx) if args.first == "file"
+      work.call(args, ctx) { |answer| finished.call(answer, ctx, false) }
+    end
   end
 
   remove = lambda do |number, ctx|
@@ -123,14 +148,14 @@ if defined?(Zchat)
     "/share clip — the picture or file you copied    /share last — your newest screenshot or recording",
     "/share send [text] — post the last link here, after the text",
     "/share list — what you have shared    /share delete <number> — take it down    /share undo — the last one",
-    "/share settings"
+    "/share setup — choose the server's folder and address    /share settings — everything else"
   ]
 
   Zchat.command("shot", "/shot [area|screen] [seconds] [send] — share a screenshot") do |args, ctx|
     shoot.call(args.to_s.split, ctx)
   end
 
-  Zchat.command("share", "/share [area|screen|path|clip|last|send|list|delete|undo|settings|help] — share screenshots and files by link") do |args, ctx|
+  Zchat.command("share", "/share [area|screen|path|clip|last|send|list|delete|undo|setup|settings|help] — share screenshots and files by link") do |args, ctx|
     args = args.to_s.strip
     word, rest = args.split(/\s+/, 2)
     rest = rest.to_s
@@ -156,6 +181,7 @@ if defined?(Zchat)
     when "delete"
       rest.match?(/\A[1-9]\d*\z/) ? remove.call(rest, ctx) : tell.call("which one? /share list shows the numbers", ctx)
     when "undo" then remove.call("1", ctx)
+    when "setup" then setup.call(ctx)
     when "settings" then Zchat.open_settings
     when "help" then help.each { |line| tell.call(line, ctx) }
     else upload.call(["file", args], ctx)
@@ -169,6 +195,7 @@ if defined?(Zchat)
     Zchat.menu(menu, "Share/Whole monitor") { |m| shoot.call(["screen"], here.call(m)) }
     Zchat.menu(menu, "Share/File…") { |m| upload.call(["choose"], here.call(m)) }
     Zchat.menu(menu, "Share/Newest screenshot or recording") { |m| upload.call(["last"], here.call(m)) }
+    Zchat.menu(menu, "Share/Set up…") { |m| setup.call(here.call(m)) }
     Zchat.menu(menu, "Share/Settings…") { Zchat.open_settings }
   end
 else
@@ -208,7 +235,8 @@ else
       when "list" then { items: listing }
       when "delete" then delete(args.first.to_i)
       when "undo" then delete(1)
-      else raise Failed, "usage: share.rb shot [area|screen] [seconds] | file <path> | choose | clip | last | list | delete <number> | undo"
+      when "setup" then setup
+      else raise Failed, "usage: share.rb shot [area|screen] [seconds] | file <path> | choose | clip | last | list | delete <number> | undo | setup"
       end
     end
 
@@ -322,6 +350,59 @@ else
       upload(path, File.basename(path))
     end
 
+    # --- setup --------------------------------------------------------------
+
+    def setup
+      folder = ask("--file-selection", "--directory", "--title=The folder your web server shows",
+                   "--filename=#{setup_start}/")
+      url = @settings[:url].to_s
+      loop do
+        url = ask("--entry", "--title=Share", "--width=460", "--entry-text=#{url}",
+                  "--text=The web address of #{File.basename(folder)}, for example https://example.org/#{File.basename(folder)}")
+        url = "https://#{url}" unless url.match?(%r{\Ahttps?://}i)
+        url = url.chomp("/")
+        problem = try_out(folder, url)
+        break unless problem
+        # Try another address, or give up.
+        capture("zenity", "--question", "--title=Share", "--no-markup", "--ok-label=Try again", "--cancel-label=Cancel",
+                "--text=#{url} doesn't show that folder: #{problem}").last or raise Cancelled
+      end
+      { folder: as_smb(folder), url: url }
+    end
+
+    def ask(*args)
+      out, ok = capture("zenity", *args)
+      raise Cancelled unless ok && !out.strip.empty?
+      out.strip
+    end
+
+    # Where the picker opens: the folder set now, or the connected network disks.
+    def setup_start
+      now = @settings[:folder].to_s
+      disks = File.join(ENV["XDG_RUNTIME_DIR"] || "/run/user/#{Process.uid}", "gvfs")
+      [(File.expand_path(now) unless now.empty? || now.start_with?("smb://")),
+       (Dir.children(disks).any? ? disks : nil if File.directory?(disks)), Dir.home].compact.find { |d| File.directory?(d) }
+    end
+
+    # Puts a small file in the folder and looks for it at the address.
+    def try_out(folder, url)
+      name = "#{SecureRandom.alphanumeric(12)}.txt"
+      path = File.join(folder, name)
+      File.write(path, "zchat")
+      readable(path)
+      check("#{url}/#{name}", 5)
+    rescue SystemCallError => e
+      raise Failed, "can't write in that folder: #{e.message}"
+    ensure
+      File.delete(path) if path && File.exist?(path) rescue nil
+    end
+
+    # A network disk chosen in the file picker: as smb://, so that it can be
+    # connected when it isn't.
+    def as_smb(folder)
+      folder.sub(%r{\A/.*/gvfs/smb-share:server=([^,/]+),share=([^,/]+)(?=/)}, 'smb://\1/\2')
+    end
+
     # --- to the server ------------------------------------------------------
 
     # The folder on the server, mounted and there.
@@ -331,9 +412,7 @@ else
         if folder.empty? || !@settings[:url].to_s.match?(%r{\Ahttps?://[^/\s]+})
           raise Failed, "not set up yet: set folder and url in /share settings"
         end
-        # A network disk chosen in the file picker: as smb://, so that it can
-        # be connected when it isn't.
-        folder = folder.sub(%r{\A/.*/gvfs/smb-share:server=([^,/]+),share=([^,/]+)(?=/)}, 'smb://\1/\2')
+        folder = as_smb(folder)
         path = folder.start_with?("smb://") ? mounted(folder) : File.expand_path(folder)
         # Only the last folder is made: if more is missing, the disk isn't mounted.
         raise Failed, "#{File.dirname(path)} is not there. Is the disk mounted?" unless File.directory?(File.dirname(path))

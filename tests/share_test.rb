@@ -195,6 +195,30 @@ class ShareTest < Minitest::Test
     assert_match(/no number 0/, share("delete", "x")[:error])
   end
 
+  def test_setup
+    disk = "#{@tmp}/gvfs/smb-share:server=nas,share=data"
+    FileUtils.mkdir_p(disk)
+    File.symlink(@www, "#{disk}/www")
+    configure(folder: "", url: "")
+    base = "127.0.0.1:#{@server.addr[1]}"
+    tool "zenity", <<~SH
+      echo "$*" >> "$T/asked"
+      case "$1" in
+        --file-selection) echo "#{disk}/www";;
+        --entry) [ -e "$T/again" ] && echo "http://#{base}/" || echo "http://#{base}/wrong";;
+        --question) [ -e "$T/stop" ] && exit 1; touch "$T/again";;
+      esac
+    SH
+    assert_equal({ folder: "smb://nas/data/www", url: "http://#{base}" }, share("setup"))
+    assert_empty Dir.children(@www)
+    asked = File.read("#{@tmp}/asked")
+    assert_includes asked, "--filename=#{@tmp}/gvfs/"
+    assert_includes asked, "wrong doesn't show that folder: the server says 404"
+    File.delete("#{@tmp}/again")
+    File.write("#{@tmp}/stop", "")
+    assert_equal({ cancelled: true }, share("setup"))
+  end
+
   def test_setup_problems
     configure(folder: "")
     assert_match(/not set up yet/, share("shot")[:error])

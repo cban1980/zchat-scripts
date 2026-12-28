@@ -59,9 +59,9 @@ Tests: `ZCHAT_SRC=~/Work/zchat ruby tests/ai_test.rb` (a fake `claude`, no netwo
 
 ## share.rb
 
-For a web server whose files you can reach as a folder: a network disk opened in Files, an sshfs or NFS mount, or a local folder. Set two things in `/share settings` (also right-click a channel → **Share → Settings…**):
+For a web server whose files you can reach as a folder: a network disk opened in Files, an sshfs or NFS mount, or a local folder. The first `/share` or `/shot` asks for two things, and checks them; `/share setup` asks again:
 
-- `folder`: where the files go. Newer zchats have a button to choose it; or type a path or `smb://host/share/folder`. The last folder is created if needed; an `smb://` disk is connected when it isn't.
+- `folder`: where the files go, chosen in a file window. In `/share settings` it can also be typed, as a path or `smb://host/share/folder`. The last folder is created if needed; an `smb://` disk is connected when it isn't.
 - `url`: the web address of that folder.
 
 Then:
