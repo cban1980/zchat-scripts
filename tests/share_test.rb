@@ -46,7 +46,15 @@ class ShareTest < Minitest::Test
     verb, path = io.gets.to_s.split
     @requests << path
     file = File.join(@www, path.to_s.split("?").first)
-    nil until io.gets.to_s.strip.empty?
+    length = 0
+    until (line = io.gets.to_s.strip).empty?
+      length = line.split.last.to_i if line.match?(/\Acontent-length:/i)
+    end
+    if verb == "POST"
+      (@posts ||= []) << [path, io.read(length)]
+      status, body = @sites.fetch(path)
+      return io.write("HTTP/1.1 #{status} x\r\nContent-Length: #{body.bytesize}\r\n\r\n#{body}")
+    end
     io.write(File.file?(file) ? "HTTP/1.1 200 OK\r\nContent-Length: #{File.size(file)}\r\n\r\n" : "HTTP/1.1 404 No\r\nContent-Length: 0\r\n\r\n")
     io.write(File.binread(file)) if verb == "GET" && File.file?(file)
   ensure
@@ -63,10 +71,10 @@ class ShareTest < Minitest::Test
     File.chmod(0o755, "#{@bin}/#{name}")
   end
 
-  def share(*args, path: "#{@bin}:#{ENV["PATH"]}", hyprland: "x")
+  def share(*args, path: "#{@bin}:#{ENV["PATH"]}", hyprland: "x", script: SCRIPT)
     env = { "PATH" => path, "HYPRLAND_INSTANCE_SIGNATURE" => hyprland, "T" => @tmp, "HOME" => @tmp, "XDG_STATE_HOME" => "#{@tmp}/state",
             "XDG_RUNTIME_DIR" => @tmp, "TMPDIR" => @tmp, "ZCHAT_SHARE_SETTINGS" => "#{@tmp}/settings.json", "ZCHAT_SHARE_JSON" => "1" }
-    out, = Open3.capture2(env, "ruby", "--", SCRIPT, *args)
+    out, = Open3.capture2(env, "ruby", "--", script, *args)
     JSON.parse(out, symbolize_names: true)
   end
 
@@ -217,6 +225,72 @@ class ShareTest < Minitest::Test
     File.delete("#{@tmp}/again")
     File.write("#{@tmp}/stop", "")
     assert_equal({ cancelled: true }, share("setup"))
+  end
+
+  # The script, with its public sites replaced by this test's server.
+  def with_sites(first:, second:)
+    @sites = { "/one" => first, "/two" => second }
+    copy = "#{@tmp}/share.rb"
+    base = "http://127.0.0.1:#{@server.addr[1]}"
+    text = File.read(SCRIPT)
+    assert text.sub!("https://litterbox.catbox.moe/resources/internals/api.php", "#{base}/one")
+    assert text.sub!("https://tmpfiles.org/api/v1/upload", "#{base}/two")
+    File.write(copy, text)
+    copy
+  end
+
+  LITTER = [200, "https://litter.catbox.moe/abc123.png"].freeze
+  TMPFILES = [200, '{"status":"success","data":{"url":"https://tmpfiles.org/12/x.png"}}'].freeze
+
+  def test_fallback_when_the_folder_is_away
+    script = with_sites(first: LITTER, second: TMPFILES)
+    photo = picture("secret-name.png")
+    configure(folder: "#{@tmp}/unmounted/u")
+    assert_match(/Is the disk mounted.*fallback/, share("file", photo, script: script)[:error])
+    assert_nil @posts, "uploaded without being asked to"
+
+    configure(folder: "#{@tmp}/unmounted/u", fallback: true)
+    answer = share("file", photo, script: script)
+    assert_equal LITTER[1], answer[:url]
+    assert_match(/disk mounted.*litterbox.catbox.moe.*public.*can't be deleted/, answer[:warning])
+    body = @posts.last[1]
+    assert_includes body, "72h"
+    assert_includes body, "\x89PNG".b
+    refute_includes body, "secret-name"
+    assert_equal "secret-name.png (on litterbox.catbox.moe)", share("list", script: script)[:items][0][:name]
+    assert_match(/can't be deleted from here/, share("undo", script: script)[:error])
+    assert_equal LITTER[1], share("shot", script: script)[:url]
+
+    # What is gone from the site is gone from the list.
+    history = "#{@tmp}/state/zchat-share/history.json"
+    File.write(history, File.read(history).gsub(/"until": \d+/, '"until": 5'))
+    assert_empty share("list", script: script)[:items]
+  end
+
+  def test_fallback_when_the_disk_server_is_gone
+    closed = TCPServer.new("127.0.0.1", 0).then { |s| s.addr[1].tap { s.close } }
+    script = with_sites(first: [503, "busy"], second: TMPFILES)
+    FileUtils.mkdir_p("#{@tmp}/gvfs/smb-share:server=127.0.0.1:#{closed},share=data/www")
+    configure(folder: "smb://127.0.0.1:#{closed}/data/www/u", fallback: true)
+    answer = share("file", picture("a.png"), script: script)
+    assert_equal "https://tmpfiles.org/dl/12/x.png", answer[:url]
+    assert_match(/127.0.0.1 doesn't answer/, answer[:warning])
+  end
+
+  def test_fallback_when_the_web_address_is_down
+    script = with_sites(first: LITTER, second: TMPFILES)
+    configure(url: "http://127.0.0.1:#{@server.addr[1]}/nowhere", fallback: true)
+    answer = share("file", picture("a.png"), script: script)
+    assert_equal LITTER[1], answer[:url]
+    assert_match(/doesn't show the file: the server says 404/, answer[:warning])
+    assert_equal ["index.html"], Dir.children("#{@www}/u")
+  end
+
+  def test_no_public_site_takes_it
+    script = with_sites(first: [200, "<b>No</b> https://evil.example/x"], second: [429, ""])
+    configure(folder: "#{@tmp}/unmounted/u", fallback: true)
+    error = share("file", picture("a.png"), script: script)[:error]
+    assert_match(/litterbox.catbox.moe: no link in its answer; tmpfiles.org: it says 429/, error)
   end
 
   def test_setup_problems

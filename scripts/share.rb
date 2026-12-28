@@ -17,6 +17,7 @@ SHARE_OPTIONS = [
   [:screenshots, "~/Pictures/Screenshots", "/share last: folder with your screenshots", :folder],
   [:recordings, "~/Videos", "/share last: folder with your recordings", :folder],
   [:dropped_files, true, "Share files dropped on the chat and pictures pasted with Ctrl+V (zchat after 0.2.17)"],
+  [:fallback, false, "When your server can't be reached, upload to a public site instead (litterbox.catbox.moe or tmpfiles.org, deleted after 2-3 days)"],
   [:ruby, "ruby", "Ruby that does the work in the background"]
 ].freeze
 
@@ -254,6 +255,7 @@ else
   require "net/http"
   require "open3"
   require "securerandom"
+  require "socket"
   require "tmpdir"
   require "uri"
 
@@ -261,6 +263,18 @@ else
   class Share
     class Failed < StandardError; end
     class Cancelled < StandardError; end
+    class Unreachable < Failed; end
+
+    # Public sites for when your own server is away, tried in order. `link`
+    # finds the address in the answer.
+    Site = Struct.new(:name, :address, :field, :form, :max_mb, :hours, :link)
+    SITES = [
+      Site.new("litterbox.catbox.moe", "https://litterbox.catbox.moe/resources/internals/api.php", "fileToUpload",
+               { "reqtype" => "fileupload", "time" => "72h" }, 1000, 72,
+               ->(body) { body[%r{\Ahttps://litter\.catbox\.moe/[\w.-]+\z}] }),
+      Site.new("tmpfiles.org", "https://tmpfiles.org/api/v1/upload", "file", { "expire" => "172800" }, 100, 48,
+               ->(body) { JSON.parse(body).dig("data", "url").to_s[%r{\Ahttps://tmpfiles\.org/[\w./-]+\z}]&.sub(".org/", ".org/dl/") })
+    ].freeze
 
     PICTURES = %w[jpg jpeg png webp tif tiff heic avif].freeze
     VIDEOS = %w[mp4 m4v mov mkv webm].freeze
@@ -308,7 +322,7 @@ else
       raise Failed, "/shot #{mode}? It is area or screen" unless %w[area screen].include?(mode)
       raise Failed, "wait at most 60 seconds" if seconds.to_i > 60
 
-      target # say what is wrong before you pick an area
+      server # say what is wrong before you pick an area
       sleep seconds.to_i
       in_tmp do |dir|
         path = File.join(dir, "shot.png")
@@ -348,7 +362,7 @@ else
     end
 
     def choose
-      target
+      server
       out, ok = capture("zenity", "--file-selection", "--title=Share a file")
       raise Cancelled unless ok && !out.strip.empty?
       out.chomp
@@ -454,6 +468,16 @@ else
 
     # --- to the server ------------------------------------------------------
 
+    # The folder on the server; nil when it can't be reached but a public site
+    # may be used instead.
+    def server
+      target
+    rescue Unreachable => e
+      raise Failed, "#{e.message}. (/share settings: fallback uploads to a public site instead)" unless @settings[:fallback]
+      @away = e.message
+      nil
+    end
+
     # The folder on the server, mounted and there.
     def target
       @target ||= begin
@@ -464,7 +488,7 @@ else
         folder = as_smb(folder)
         path = folder.start_with?("smb://") ? mounted(folder) : File.expand_path(folder)
         # Only the last folder is made: if more is missing, the disk isn't mounted.
-        raise Failed, "#{File.dirname(path)} is not there. Is the disk mounted?" unless File.directory?(File.dirname(path))
+        raise Unreachable, "#{File.dirname(path)} is not there. Is the disk mounted?" unless File.directory?(File.dirname(path))
         unless File.directory?(path)
           Dir.mkdir(path)
           readable(path, 0o755)
@@ -476,21 +500,32 @@ else
         end
         path
       rescue SystemCallError => e
-        raise Failed, "can't use the server's folder: #{e.message}"
+        raise Unreachable, "can't use the server's folder: #{e.message}"
       end
     end
 
     def mounted(folder)
       host, share, rest = folder.delete_prefix("smb://").split("/", 3)
       raise Failed, "folder should look like smb://host/share/folder" unless host && share && rest
+      answering(host)
       runtime = ENV["XDG_RUNTIME_DIR"] || "/run/user/#{Process.uid}"
       root = File.join(runtime, "gvfs", "smb-share:server=#{host.downcase},share=#{share.downcase}")
       unless File.directory?(root)
         out, ok = capture("timeout", "20", "gio", "mount", "smb://#{host}/#{share}", err: true)
         ok ||= File.directory?(root)
-        raise Failed, "can't connect to #{host}: open it once in Files (#{out.strip.lines.last.to_s.strip})" unless ok
+        raise Unreachable, "can't connect to #{host}: open it once in Files (#{out.strip.lines.last.to_s.strip})" unless ok
       end
       File.join(root, rest)
+    end
+
+    # A mounted disk whose server is gone makes programs hang, so knock first.
+    def answering(host)
+      name, port = host.split(":", 2)
+      Socket.tcp(name, (port || 445).to_i, connect_timeout: 4, &:close)
+    rescue SocketError
+      nil # a name only the file manager knows
+    rescue SystemCallError
+      raise Unreachable, "#{name} doesn't answer"
     end
 
     # The web server runs as another user. (Network disks set their own modes.)
@@ -504,11 +539,12 @@ else
       size = File.size(path)
       raise Failed, "#{name} is empty" if size.zero?
       raise Failed, "#{name} is #{human(size)}; the limit is #{@settings[:max_mb]} MB" if size > @settings[:max_mb].to_i * 1_000_000
-      folder = target
+      folder = server
       in_tmp do |dir|
         path = clean(path, dir)
         size = File.size(path)
         remote = link_name(name, path)
+        next elsewhere(path, name, remote) unless folder
         part = File.join(folder, ".#{remote}.part")
         full = File.join(folder, remote)
         begin
@@ -517,16 +553,56 @@ else
           readable(part)
           File.rename(part, full)
         rescue SystemCallError => e
-          raise Failed, "the upload failed: #{e.message}"
+          raise Failed, "the upload failed: #{e.message}" unless @settings[:fallback]
+          @away = "the upload to it failed: #{e.message}"
+          next elsewhere(path, name, remote)
         ensure
           File.delete(part) if File.exist?(part) rescue nil
         end
         url = "#{@settings[:url].strip.chomp("/")}/#{remote}"
+        problem = check(url, size)
+        if problem
+          sleep 2 # a hiccup?
+          problem = check(url, size)
+        end
+        if problem && @settings[:fallback]
+          @away = "#{URI(url).host} doesn't show the file: #{problem}"
+          File.delete(full) rescue nil
+          next elsewhere(path, name, remote)
+        end
         remember(url: url, file: remote, name: name, at: Time.now.to_i)
         answer = { url: url, name: name, size: human(size) }
-        problem = check(url, size)
         answer[:warning] = "uploaded, but the link doesn't work: #{problem}. Check url in /share settings" if problem
         answer
+      end
+    end
+
+    # To the first public site that takes it. It only gets to see the random name.
+    def elsewhere(path, name, remote)
+      size = File.size(path)
+      problems = SITES.map do |site|
+        next "#{site.name} takes at most #{site.max_mb} MB" if size > site.max_mb * 1_000_000
+        url = send_to(site, path, remote)
+        till = Time.now + site.hours * 3600
+        remember(url: url, site: site.name, name: name, at: Time.now.to_i, until: till.to_i)
+        return { url: url, name: name, size: human(size),
+                 warning: "your server can't be used (#{@away}), so this went to #{site.name}: public for anyone with the link, " \
+                          "can't be deleted, gone after #{till.strftime("%Y-%m-%d %H:%M")}" }
+      rescue StandardError => e
+        "#{site.name}: #{e.message}"
+      end
+      raise Failed, "your server can't be used (#{@away}), and the public sites didn't take it (#{problems.join("; ")})"
+    end
+
+    def send_to(site, path, remote)
+      uri = URI(site.address)
+      File.open(path, "rb") do |io|
+        req = Net::HTTP::Post.new(uri)
+        req["User-Agent"] = "share.rb"
+        req.set_form([*site.form.to_a, [site.field, io, { filename: remote }]], "multipart/form-data")
+        res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 8, write_timeout: 60, read_timeout: 120) { |h| h.request(req) }
+        raise "it says #{res.code}" unless res.code == "200"
+        site.link.call(res.body.to_s.strip) || raise("no link in its answer")
       end
     end
 
@@ -598,6 +674,7 @@ else
         text = f.read
         items = text.empty? ? [] : JSON.parse(text, symbolize_names: true)
         before = items.dup
+        items.reject! { |i| i[:until] && i[:until] < Time.now.to_i } # gone from the public site
         result = yield items
         if items != before
           f.rewind
@@ -614,13 +691,16 @@ else
 
     def listing
       history(&:dup).first(20).each_with_index.map do |i, n|
-        { number: n + 1, at: Time.at(i[:at]).strftime("%Y-%m-%d %H:%M"), name: i[:name], url: i[:url] }
+        { number: n + 1, at: Time.at(i[:at]).strftime("%Y-%m-%d %H:%M"), name: i[:until] ? "#{i[:name]} (on #{i[:site]})" : i[:name], url: i[:url] }
       end
     end
 
     def delete(number)
       item = history { |items| number.positive? ? items[number - 1] : nil }
       raise Failed, "there is no number #{number} in /share list" unless item
+      if item[:site]
+        raise Failed, "#{item[:name]} is on #{item[:site]} and can't be deleted from here; it goes away #{Time.at(item[:until]).strftime("%Y-%m-%d %H:%M")}"
+      end
       path = File.join(target, File.basename(item[:file]))
       # A server that is still sending the file holds on to it for some seconds.
       deadline = Time.now + 20
