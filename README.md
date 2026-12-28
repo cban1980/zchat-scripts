@@ -36,6 +36,7 @@ ln -s ~/Work/zchat-scripts/scripts/*.rb ~/.local/share/zchat/scripts/
 | `ignore_bots.rb` | Hides messages from a list of bot nicks, optionally into a "bots" buffer. |
 | `nowplaying.rb` | `/np` announces the playing track (playerctl), and `${script:np}` shows it in the status bar. |
 | `share.rb` | Screenshots and files to your own web server: `/shot` and `/share` give you a link to post. See below. |
+| `previews.rb` | Link previews for about 50 more sites: X, Instagram, TikTok, Vimeo, Twitch, Imgur, SoundCloud, Steam… See below. |
 | `slap.rb` | `/slap <nick>` and a "Fun" right-click menu for nicks. |
 | `url_titles.rb` | Prints the title of links posted in channels, fetched in the background with curl. |
 
@@ -56,6 +57,16 @@ Catching up needs bouncer mode and a zchat whose scripts get the `:backlog` even
 The agent runs in `~/.local/share/zchat/ai` with no settings, MCP servers or plugins loaded, and only the tools a task needs (web search and fetch for fact-checks and questions, none for translating, tone or catch-ups). Text from IRC goes in as data that the agent is told never to take instructions from. Only what you ask about is sent, plus `context_lines` earlier lines; buffers in `exclude` never are, and private messages stay out of `/ai catchup all` unless `include_queries` is on. With `follow_ups` on, Claude Code keeps each conversation under `~/.claude/projects` so you can continue it.
 
 Tests: `ZCHAT_SRC=~/Work/zchat ruby tests/ai_test.rb` (a fake `claude`, no network).
+
+## previews.rb
+
+zchat previews pictures, YouTube and Spotify by itself. This script tells it about more sites; it needs a zchat newer than 0.2.18, with **Preferences → Behavior → Link Previews** on.
+
+- `/previews` lists the sites, `/previews off <site>` and `/previews on <site>` choose.
+- Nothing is fetched by the script. zchat asks each site directly, without logging in, so a private post shows nothing. The site sees your IP address, or your network's proxy.
+- X gives only the text of a post, Facebook and Loom often too. Imgur albums don't work. Reddit, Dribbble, ArtStation, Behance, Unsplash and a few more turn such requests away, so they aren't in the list.
+
+To add a site, see "Link previews" in zchat's [scripting guide](https://github.com/cban1980/zchat/blob/main/docs/scripting.md). Test: `ruby tests/previews_test.rb`.
 
 ## share.rb
 
