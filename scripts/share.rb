@@ -16,7 +16,7 @@ SHARE_OPTIONS = [
   [:max_mb, 500, "Largest file, in MB"],
   [:screenshots, "~/Pictures/Screenshots", "/share last: folder with your screenshots", :folder],
   [:recordings, "~/Videos", "/share last: folder with your recordings", :folder],
-  [:dropped_files, true, "Share files dropped on the chat (zchat after 0.2.17)"],
+  [:dropped_files, true, "Share files dropped on the chat and pictures pasted with Ctrl+V (zchat after 0.2.17)"],
   [:ruby, "ruby", "Ruby that does the work in the background"]
 ].freeze
 
@@ -189,7 +189,7 @@ if defined?(Zchat)
     end
   end
 
-  # Files dropped on the chat, uploaded one after the other.
+  # Files dropped on the chat or pasted, uploaded one after the other.
   drops = []    # [[path, …], ctx] for each drop waiting
   arriving = [] # the paths of a drop zchat is still telling about
   dropping = false
@@ -231,7 +231,7 @@ if defined?(Zchat)
       next
     end
     ready.call(ctx) do
-      tell.call(paths.size == 1 ? "uploading #{File.basename(paths[0])}…" : "uploading #{paths.size} files…", ctx)
+      tell.call(ev[:pasted] ? "uploading the pasted picture…" : paths.size == 1 ? "uploading #{File.basename(paths[0])}…" : "uploading #{paths.size} files…", ctx)
       drops << [paths, ctx]
       next_drop.call unless dropping
     end

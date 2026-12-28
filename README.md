@@ -68,7 +68,7 @@ Then:
 
 - `/share area` (or just `/shot`) opens [Flameshot](https://flameshot.org): mark an area, draw on it or blur something, press Enter (Esc cancels). `/share screen` takes the whole monitor, `/share area 5` waits five seconds first.
 - `/share <path>`, `/share` (choose a file), `/share clip` (the picture or file you copied), `/share last` (newest screenshot or recording).
-- Drop files on the chat to share them (zchat after 0.2.17; up to 10 at once).
+- Drop files on the chat to share them, or paste a copied picture with Ctrl+V (zchat after 0.2.17; up to 10 files at once).
 - The link is copied and shown only to you. `/share send [text]` posts it in the buffer you are in; `/share area send` posts a new screenshot at once.
 - `/share list`, `/share delete <number>`, `/share undo`.
 - Right-click a channel or query → **Share**.
