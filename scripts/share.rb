@@ -8,13 +8,14 @@
 # zchat runs it the second way too, so nothing here blocks the client.
 
 SHARE_OPTIONS = [
-  [:folder, "", "Where the web server's files are: a folder, or smb://host/share/folder"],
-  [:url, "", "The web address of that folder, e.g. https://example.org/u"],
+  [:folder, "", "Folder the web server shows (or smb://host/share/folder)", :folder],
+  [:url, "", "Web address of that folder, e.g. https://example.org/u"],
   [:keep_names, false, "Keep file names in links (a random part is always added)"],
   [:strip_metadata, true, "Remove location, camera and other metadata from pictures and videos"],
   [:hide_listing, true, "Put an empty index.html in the folder, so visitors can't list it"],
   [:max_mb, 500, "Largest file, in MB"],
-  [:latest_from, "~/Pictures/Screenshots:~/Videos", "Where /share last looks (folders separated by :)"],
+  [:screenshots, "~/Pictures/Screenshots", "/share last: folder with your screenshots", :folder],
+  [:recordings, "~/Videos", "/share last: folder with your recordings", :folder],
   [:ruby, "ruby", "Ruby that does the work in the background"]
 ].freeze
 
@@ -25,7 +26,11 @@ if defined?(Zchat)
                  description: "Screenshots and files to your own web server: /shot, /share")
 
   cfg = Zchat.config
-  SHARE_OPTIONS.each { |key, default, help| cfg.declare(key, default, help) }
+  SHARE_OPTIONS.each do |key, default, help, type|
+    cfg.declare(key, default, help, type: type)
+  rescue Zchat::Error
+    cfg.declare(key, default, help) # zchat 0.2.17 and older: no button to choose a folder
+  end
 
   worker = File.expand_path(__FILE__)
   last_url = nil
@@ -112,7 +117,8 @@ if defined?(Zchat)
   end
 
   help = [
-    "/shot [area|screen] [seconds] [send] — screenshot (Enter accepts, Esc cancels); with send, post the link here at once",
+    "/share area — mark an area of the screen (Enter accepts, Esc cancels)    /share screen — the whole monitor",
+    "/share area 5 — after five seconds    /share area send — post the link here at once    /shot is short for /share area",
     "/share — choose a file    /share <path> — share that file",
     "/share clip — the picture or file you copied    /share last — your newest screenshot or recording",
     "/share send [text] — post the last link here, after the text",
@@ -124,7 +130,7 @@ if defined?(Zchat)
     shoot.call(args.to_s.split, ctx)
   end
 
-  Zchat.command("share", "/share [path|clip|last|send|list|delete|undo|settings|help] — share files by link") do |args, ctx|
+  Zchat.command("share", "/share [area|screen|path|clip|last|send|list|delete|undo|settings|help] — share screenshots and files by link") do |args, ctx|
     args = args.to_s.strip
     word, rest = args.split(/\s+/, 2)
     rest = rest.to_s
@@ -132,6 +138,7 @@ if defined?(Zchat)
     when nil then upload.call(["choose"], ctx)
     when "clip", "last"
       rest.empty? ? upload.call([word], ctx) : tell.call("/share #{word} takes nothing after it", ctx)
+    when "area", "screen" then shoot.call(args.split, ctx)
     when "send"
       if last_url.nil?
         tell.call("nothing shared yet", ctx)
@@ -158,9 +165,11 @@ if defined?(Zchat)
   # A menu entry is chosen for a buffer, not from an input line.
   %i[channel query].each do |menu|
     here = ->(m) { { buffer: m[:buffer] || m[:channel] || m[:nick], network: m[:network] } }
-    Zchat.menu(menu, "Share/Screenshot…") { |m| shoot.call([], here.call(m)) }
+    Zchat.menu(menu, "Share/Area of the screen…") { |m| shoot.call(["area"], here.call(m)) }
+    Zchat.menu(menu, "Share/Whole monitor") { |m| shoot.call(["screen"], here.call(m)) }
     Zchat.menu(menu, "Share/File…") { |m| upload.call(["choose"], here.call(m)) }
     Zchat.menu(menu, "Share/Newest screenshot or recording") { |m| upload.call(["last"], here.call(m)) }
+    Zchat.menu(menu, "Share/Settings…") { Zchat.open_settings }
   end
 else
   require "etc"
@@ -287,11 +296,11 @@ else
     end
 
     def last
-      dirs = @settings[:latest_from].to_s.split(":").map { |d| File.expand_path(d) }
+      dirs = @settings.values_at(:screenshots, :recordings).map(&:to_s).reject(&:empty?).map { |d| File.expand_path(d) }
       files = dirs.flat_map { |d| Dir.children(d).map { |f| File.join(d, f) } rescue [] }
       files = files.select { |f| File.file?(f) && (PICTURES + VIDEOS + %w[gif]).include?(extension(f)) && !File.basename(f).start_with?(".") }
       newest = files.max_by { |f| File.mtime(f) }
-      raise Failed, "no picture or video in #{@settings[:latest_from]}" unless newest
+      raise Failed, "no picture or video in #{dirs.join(" or ")}" unless newest
       file(newest)
     end
 
@@ -322,6 +331,9 @@ else
         if folder.empty? || !@settings[:url].to_s.match?(%r{\Ahttps?://[^/\s]+})
           raise Failed, "not set up yet: set folder and url in /share settings"
         end
+        # A network disk chosen in the file picker: as smb://, so that it can
+        # be connected when it isn't.
+        folder = folder.sub(%r{\A/.*/gvfs/smb-share:server=([^,/]+),share=([^,/]+)(?=/)}, 'smb://\1/\2')
         path = folder.start_with?("smb://") ? mounted(folder) : File.expand_path(folder)
         # Only the last folder is made: if more is missing, the disk isn't mounted.
         raise Failed, "#{File.dirname(path)} is not there. Is the disk mounted?" unless File.directory?(File.dirname(path))

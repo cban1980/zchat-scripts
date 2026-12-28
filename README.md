@@ -59,16 +59,16 @@ Tests: `ZCHAT_SRC=~/Work/zchat ruby tests/ai_test.rb` (a fake `claude`, no netwo
 
 ## share.rb
 
-For a web server whose files you can reach as a folder: a network disk opened in Files, an sshfs or NFS mount, or a local folder. Set two things in `/share settings`:
+For a web server whose files you can reach as a folder: a network disk opened in Files, an sshfs or NFS mount, or a local folder. Set two things in `/share settings` (also right-click a channel → **Share → Settings…**):
 
-- `folder`: where the files go, as a path or `smb://host/share/folder`. The last folder is created if needed; an `smb://` disk is connected when it isn't.
+- `folder`: where the files go. Newer zchats have a button to choose it; or type a path or `smb://host/share/folder`. The last folder is created if needed; an `smb://` disk is connected when it isn't.
 - `url`: the web address of that folder.
 
 Then:
 
-- `/shot` opens [Flameshot](https://flameshot.org): mark an area, draw on it or blur something, press Enter (Esc cancels). `/shot screen` takes the whole monitor, `/shot 5` waits five seconds first.
+- `/share area` (or just `/shot`) opens [Flameshot](https://flameshot.org): mark an area, draw on it or blur something, press Enter (Esc cancels). `/share screen` takes the whole monitor, `/share area 5` waits five seconds first.
 - `/share <path>`, `/share` (choose a file), `/share clip` (the picture or file you copied), `/share last` (newest screenshot or recording).
-- The link is copied and shown only to you. `/share send [text]` posts it in the buffer you are in; `/shot send` posts a new screenshot at once.
+- The link is copied and shown only to you. `/share send [text]` posts it in the buffer you are in; `/share area send` posts a new screenshot at once.
 - `/share list`, `/share delete <number>`, `/share undo`.
 - Right-click a channel or query → **Share**.
 

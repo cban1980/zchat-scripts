@@ -54,7 +54,7 @@ class ShareTest < Minitest::Test
   end
 
   def configure(**more)
-    all = { folder: "#{@www}/u", url: "http://127.0.0.1:#{@server.addr[1]}/u/", latest_from: "#{@pics}:/nope" }.merge(more)
+    all = { folder: "#{@www}/u", url: "http://127.0.0.1:#{@server.addr[1]}/u/", screenshots: @pics, recordings: "/nope" }.merge(more)
     File.write("#{@tmp}/settings.json", JSON.generate(share: all, other: { folder: "/" }))
   end
 
@@ -205,6 +205,11 @@ class ShareTest < Minitest::Test
     assert_match(/can't connect to nas.*wrong password/, share("shot")[:error])
     FileUtils.mkdir_p("#{@tmp}/gvfs/smb-share:server=nas,share=data/www")
     assert_match(/link doesn't work: the server says 404/, share("shot")[:warning])
-    assert_equal 2, Dir.children("#{@tmp}/gvfs/smb-share:server=nas,share=data/www/u").size
+    # The same disk as the file picker names it; connected again when it's gone.
+    configure(folder: "#{@tmp}/gvfs/smb-share:server=nas,share=data/www/u")
+    assert share("shot")[:url]
+    configure(folder: "#{@tmp}/gvfs/smb-share:server=off,share=data/www/u")
+    assert_match(/can't connect to off/, share("shot")[:error])
+    assert_equal 3, Dir.children("#{@tmp}/gvfs/smb-share:server=nas,share=data/www/u").size
   end
 end
