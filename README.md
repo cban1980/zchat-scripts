@@ -35,6 +35,7 @@ ln -s ~/Work/zchat-scripts/scripts/*.rb ~/.local/share/zchat/scripts/
 | `highlights.rb` | Collects every mention of you, and private messages, in a "highlights" buffer, optionally also in a log file. |
 | `ignore_bots.rb` | Hides messages from a list of bot nicks, optionally into a "bots" buffer. |
 | `nowplaying.rb` | `/np` announces the playing track (playerctl), and `${script:np}` shows it in the status bar. |
+| `share.rb` | Screenshots and files to your own web server: `/shot` and `/share` give you a link to post. See below. |
 | `slap.rb` | `/slap <nick>` and a "Fun" right-click menu for nicks. |
 | `url_titles.rb` | Prints the title of links posted in channels, fetched in the background with curl. |
 
@@ -55,6 +56,29 @@ Catching up needs bouncer mode and a zchat whose scripts get the `:backlog` even
 The agent runs in `~/.local/share/zchat/ai` with no settings, MCP servers or plugins loaded, and only the tools a task needs (web search and fetch for fact-checks and questions, none for translating, tone or catch-ups). Text from IRC goes in as data that the agent is told never to take instructions from. Only what you ask about is sent, plus `context_lines` earlier lines; buffers in `exclude` never are, and private messages stay out of `/ai catchup all` unless `include_queries` is on. With `follow_ups` on, Claude Code keeps each conversation under `~/.claude/projects` so you can continue it.
 
 Tests: `ZCHAT_SRC=~/Work/zchat ruby tests/ai_test.rb` (a fake `claude`, no network).
+
+## share.rb
+
+For a web server whose files you can reach as a folder: a network disk opened in Files, an sshfs or NFS mount, or a local folder. Set two things in `/share settings`:
+
+- `folder`: where the files go, as a path or `smb://host/share/folder`. The last folder is created if needed; an `smb://` disk is connected when it isn't.
+- `url`: the web address of that folder.
+
+Then:
+
+- `/shot` marks an area to share; `/shot window`, `/shot screen`; `/shot 5` waits five seconds first.
+- `/share <path>`, `/share` (choose a file), `/share clip` (the picture or file you copied), `/share last` (newest screenshot or recording).
+- The link is copied and shown only to you. `/share send [text]` posts it in the buffer you are in; `/shot send` posts a new screenshot at once.
+- `/share list`, `/share delete <number>`, `/share undo`.
+- Right-click a channel or query → **Share**.
+
+Links are long and random, and an empty `index.html` keeps visitors from listing the folder. Anyone who has a link can open it. Pictures and videos are copied without location, camera and other metadata, and aren't shared if that fails; other files, such as PDFs, are shared as they are. Hidden files and keys are refused, and web pages and SVGs are shared as text. After a delete, a cache in front of the server (Cloudflare keeps pictures for about four hours) can still have a copy; the script tells you if so.
+
+It also works without zchat, for a hotkey: `ruby share.rb shot` copies the link and shows a notification. It uses the same settings.
+
+Needs `grim`, `slurp` and `wl-clipboard` (Wayland), ImageMagick, `ffmpeg` for videos, `zenity` to choose files, and a `ruby` command.
+
+Tests: `ruby tests/share_test.rb` (a local web server, no real screen or clipboard).
 
 The scripting API (`Zchat.register`, hooks, settings, menus) is described
 in zchat's README, under "Scripting with Ruby".
