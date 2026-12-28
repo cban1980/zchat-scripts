@@ -112,7 +112,7 @@ if defined?(Zchat)
   end
 
   help = [
-    "/shot [area|window|screen] [seconds] [send] — screenshot; with send, post the link here at once",
+    "/shot [area|screen] [seconds] [send] — screenshot (Enter accepts, Esc cancels); with send, post the link here at once",
     "/share — choose a file    /share <path> — share that file",
     "/share clip — the picture or file you copied    /share last — your newest screenshot or recording",
     "/share send [text] — post the last link here, after the text",
@@ -120,7 +120,7 @@ if defined?(Zchat)
     "/share settings"
   ]
 
-  Zchat.command("shot", "/shot [area|window|screen] [seconds] [send] — share a screenshot") do |args, ctx|
+  Zchat.command("shot", "/shot [area|screen] [seconds] [send] — share a screenshot") do |args, ctx|
     shoot.call(args.to_s.split, ctx)
   end
 
@@ -186,8 +186,6 @@ else
 
     def initialize
       @settings = SHARE_OPTIONS.to_h { |key, default, _| [key, default] }.merge(saved)
-      # Desktop sessions may start zchat without Omarchy's tools in PATH.
-      ENV["PATH"] = "#{ENV["PATH"]}:/usr/share/omarchy/bin"
     end
 
     def run(argv)
@@ -201,7 +199,7 @@ else
       when "list" then { items: listing }
       when "delete" then delete(args.first.to_i)
       when "undo" then delete(1)
-      else raise Failed, "usage: share.rb shot [area|window|screen] [seconds] | file <path> | choose | clip | last | list | delete <number> | undo"
+      else raise Failed, "usage: share.rb shot [area|screen] [seconds] | file <path> | choose | clip | last | list | delete <number> | undo"
       end
     end
 
@@ -221,34 +219,46 @@ else
     def shot(args)
       seconds = args.find { |a| a.match?(/\A\d+\z/) }
       mode = (args - [seconds]).first || "area"
-      raise Failed, "/shot #{mode}? It is area, window or screen" unless %w[area window screen].include?(mode)
+      raise Failed, "/shot #{mode}? It is area or screen" unless %w[area screen].include?(mode)
       raise Failed, "wait at most 60 seconds" if seconds.to_i > 60
 
       target # say what is wrong before you pick an area
       sleep seconds.to_i
       in_tmp do |dir|
         path = File.join(dir, "shot.png")
-        where = pick(mode)
-        sleep 0.2 # the picker's overlay fades
-        run!("grim", "-g", where, path)
+        tool?("flameshot") ? flameshot(mode, path) : slurp(mode, path)
         upload(path, "screenshot.png")
       end
     end
 
-    # "X,Y WxH" of the part of the screen to capture.
-    def pick(mode)
-      if tool?("omarchy-capture-region")
-        out, ok = capture("omarchy-capture-region", { "area" => "smart", "window" => "windows", "screen" => "fullscreen" }[mode])
-      elsif mode == "area"
-        out, ok = capture("slurp")
-      elsif mode == "screen"
-        out, ok = capture("slurp", "-o", "-r")
-      else
-        raise Failed, "/shot window needs Omarchy; use /shot and mark the window"
-      end
+    # Mark an area, draw on it, Enter; Esc cancels.
+    def flameshot(mode, path)
+      number = monitor
+      command = if mode == "screen" then ["screen"]
+                elsif number then ["screen", "--edit"]
+                else ["gui"]
+                end
+      command += ["--number", number.to_s] if number
+      system("flameshot", *command, "--raw", in: File::NULL, out: path, err: File::NULL)
+      # It also writes nothing, or not a picture, when it is cancelled.
+      raise Cancelled unless File.size?(path) && File.binread(path, 8) == "\x89PNG\r\n\x1A\n".b
+    end
+
+    # Flameshot's number for the monitor in use, on Hyprland: its order is the
+    # one the monitors were added in. Elsewhere on Wayland Flameshot asks.
+    def monitor
+      return unless ENV["HYPRLAND_INSTANCE_SIGNATURE"] && tool?("hyprctl")
+      JSON.parse(capture("hyprctl", "monitors", "-j").first).sort_by { |m| m["id"] }.index { |m| m["focused"] }
+    rescue JSON::ParserError
+      nil
+    end
+
+    def slurp(mode, path)
+      out, ok = capture("slurp", *(mode == "screen" ? %w[-o -r] : []))
       where = out.strip
       raise Cancelled unless ok && where.match?(/\A-?\d+,-?\d+ [1-9]\d*x[1-9]\d*\z/)
-      where
+      sleep 0.2 # its overlay fades
+      run!("grim", "-g", where, path)
     end
 
     def choose

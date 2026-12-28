@@ -66,7 +66,7 @@ For a web server whose files you can reach as a folder: a network disk opened in
 
 Then:
 
-- `/shot` marks an area to share; `/shot window`, `/shot screen`; `/shot 5` waits five seconds first.
+- `/shot` opens [Flameshot](https://flameshot.org): mark an area, draw on it or blur something, press Enter (Esc cancels). `/shot screen` takes the whole monitor, `/shot 5` waits five seconds first.
 - `/share <path>`, `/share` (choose a file), `/share clip` (the picture or file you copied), `/share last` (newest screenshot or recording).
 - The link is copied and shown only to you. `/share send [text]` posts it in the buffer you are in; `/shot send` posts a new screenshot at once.
 - `/share list`, `/share delete <number>`, `/share undo`.
@@ -76,7 +76,7 @@ Links are long and random, and an empty `index.html` keeps visitors from listing
 
 It also works without zchat, for a hotkey: `ruby share.rb shot` copies the link and shows a notification. It uses the same settings.
 
-Needs `grim`, `slurp` and `wl-clipboard` (Wayland), ImageMagick, `ffmpeg` for videos, `zenity` to choose files, and a `ruby` command.
+Needs `flameshot` (or, on Wayland, `grim` and `slurp`: no drawing), `wl-clipboard`, ImageMagick, `ffmpeg` for videos, `zenity` to choose files, and a `ruby` command.
 
 Tests: `ruby tests/share_test.rb` (a local web server, no real screen or clipboard).
 

@@ -28,8 +28,8 @@ class ShareTest < Minitest::Test
     @thread = Thread.new { loop { serve(@server.accept) } }
     @thread.report_on_exception = false
     configure
-    tool "omarchy-capture-region", 'echo "$1" >> "$T/mode"; [ -e "$T/cancel" ] && exit 1; echo "10,20 300x200"'
-    tool "grim", 'echo "$2" > "$T/geometry"; magick -size 30x20 xc:red "png:$3"'
+    tool "flameshot", 'echo "$*" >> "$T/mode"; [ -e "$T/cancel" ] && { echo aborted; exit 2; }; magick -size 30x20 xc:red png:-'
+    tool "hyprctl", %q(echo '[{"id":4,"focused":true},{"id":0,"focused":false},{"id":2,"focused":false}]')
     tool "notify-send", "exit 0"
     tool "wl-copy", 'cat > "$T/copied"'
     tool "wl-paste", 'for a; do t=$a; done; if [ "$1" = --list-types ]; then cat "$T/types"; else cat "$T/clip"; fi'
@@ -63,8 +63,8 @@ class ShareTest < Minitest::Test
     File.chmod(0o755, "#{@bin}/#{name}")
   end
 
-  def share(*args)
-    env = { "PATH" => "#{@bin}:#{ENV["PATH"]}", "T" => @tmp, "HOME" => @tmp, "XDG_STATE_HOME" => "#{@tmp}/state",
+  def share(*args, path: "#{@bin}:#{ENV["PATH"]}", hyprland: "x")
+    env = { "PATH" => path, "HYPRLAND_INSTANCE_SIGNATURE" => hyprland, "T" => @tmp, "HOME" => @tmp, "XDG_STATE_HOME" => "#{@tmp}/state",
             "XDG_RUNTIME_DIR" => @tmp, "TMPDIR" => @tmp, "ZCHAT_SHARE_SETTINGS" => "#{@tmp}/settings.json", "ZCHAT_SHARE_JSON" => "1" }
     out, = Open3.capture2(env, "ruby", "--", SCRIPT, *args)
     JSON.parse(out, symbolize_names: true)
@@ -83,22 +83,32 @@ class ShareTest < Minitest::Test
     assert_match(%r{/u/[A-Za-z0-9]{12}\.png\z}, a[:url])
     assert_nil a[:warning]
     assert_equal "screenshot.png", a[:name]
-    assert_equal "10,20 300x200\n", File.read("#{@tmp}/geometry")
     assert_equal 0o644, File.stat(stored(a)).mode & 0o777
     assert_equal "", File.read("#{@www}/u/index.html")
-    share("shot", "window")
     share("shot", "screen", "0")
-    assert_equal %w[smart windows fullscreen], File.readlines("#{@tmp}/mode", chomp: true)
+    share("shot", hyprland: nil)
+    assert_equal ["screen --edit --number 2 --raw", "screen --number 2 --raw", "gui --raw"],
+                 File.readlines("#{@tmp}/mode", chomp: true)
     assert_empty Dir["#{@tmp}/zchat-share-*"]
     # The check never asks for the plain link: that would put it in a cache.
     assert(@requests.all? { |r| r.include?("?") })
+  end
+
+  def test_without_flameshot
+    %w[magick sh].each { |t| File.symlink(`sh -c "command -v #{t}"`.strip, "#{@bin}/#{t}") }
+    File.symlink(RbConfig.ruby, "#{@bin}/ruby")
+    File.delete("#{@bin}/flameshot")
+    tool "slurp", 'echo "10,20 300x200"'
+    tool "grim", 'echo "$2" > "$T/geometry"; magick -size 30x20 xc:red "png:$3"'
+    assert_match(/\.png\z/, share("shot", path: @bin)[:url])
+    assert_equal "10,20 300x200\n", File.read("#{@tmp}/geometry")
   end
 
   def test_cancelled_screenshot
     File.write("#{@tmp}/cancel", "")
     assert_equal({ cancelled: true }, share("shot"))
     assert_equal ["index.html"], Dir.children("#{@www}/u")
-    assert_match(/area, window or screen/, share("shot", "nope")[:error])
+    assert_match(/area or screen/, share("shot", "nope")[:error])
   end
 
   def test_metadata_is_removed_and_the_picture_turned
