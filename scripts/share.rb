@@ -17,7 +17,7 @@ SHARE_OPTIONS = [
   [:screenshots, "~/Pictures/Screenshots", "/share last: folder with your screenshots", :folder],
   [:recordings, "~/Videos", "/share last: folder with your recordings", :folder],
   [:dropped_files, true, "Share files dropped on the chat and pictures pasted with Ctrl+V (zchat after 0.2.17)"],
-  [:fallback, false, "When your server can't be reached, upload to a public site instead (litterbox.catbox.moe or tmpfiles.org, deleted after 2-3 days)"],
+  [:fallback, false, "When your server can't be reached, upload to a public site instead, for at most 30 days (/share sites lists them)"],
   [:ruby, "ruby", "Ruby that does the work in the background"]
 ].freeze
 
@@ -184,6 +184,7 @@ if defined?(Zchat)
       rest.match?(/\A[1-9]\d*\z/) ? remove.call(rest, ctx) : tell.call("which one? /share list shows the numbers", ctx)
     when "undo" then remove.call("1", ctx)
     when "setup" then setup.call(ctx)
+    when "sites" then work.call(["sites"], ctx) { |answer| tell.call(answer[:message], ctx) if answer }
     when "settings" then Zchat.open_settings
     when "help" then help.each { |line| tell.call(line, ctx) }
     else upload.call(["file", args], ctx)
@@ -265,15 +266,40 @@ else
     class Cancelled < StandardError; end
     class Unreachable < Failed; end
 
-    # Public sites for when your own server is away, tried in order. `link`
-    # finds the address in the answer.
-    Site = Struct.new(:name, :address, :field, :form, :max_mb, :hours, :link)
+    # Public sites for when your own server is away, tried in order: first the
+    # ones that show the picture itself and can delete it again. `answer` finds
+    # the link and the key for deleting in what the site says; `drop` makes the
+    # request that deletes.
+    Site = Struct.new(:name, :address, :field, :form, :max_bytes, :pictures, :days, :answer, :drop, keyword_init: true)
+    WEB_PICTURES = %w[png jpg jpeg gif webp].freeze
     SITES = [
-      Site.new("litterbox.catbox.moe", "https://litterbox.catbox.moe/resources/internals/api.php", "fileToUpload",
-               { "reqtype" => "fileupload", "time" => "72h" }, 1000, 72,
-               ->(body) { body[%r{\Ahttps://litter\.catbox\.moe/[\w.-]+\z}] }),
-      Site.new("tmpfiles.org", "https://tmpfiles.org/api/v1/upload", "file", { "expire" => "172800" }, 100, 48,
-               ->(body) { JSON.parse(body).dig("data", "url").to_s[%r{\Ahttps://tmpfiles\.org/[\w./-]+\z}]&.sub(".org/", ".org/dl/") })
+      Site.new(name: "basepic.com", address: "https://basepic.com/api/v1/images", field: "image",
+               form: { "expires_in_days" => "30" }, max_bytes: 16_000_000, pictures: true, days: 30,
+               answer: ->(res) { JSON.parse(res.body).values_at("image_url", "delete_key") },
+               drop: lambda { |site, url, key|
+                 Net::HTTP::Delete.new(URI("#{site.address}/#{url.split("/")[-2]}"), "X-Delete-Key" => key)
+               }),
+      Site.new(name: "pixelvault.dev", address: "https://api.pixelvault.dev/v1/images", field: "file",
+               form: {}, max_bytes: 5_000_000, pictures: true, days: 30,
+               answer: ->(res) { JSON.parse(res.body)["data"].values_at("url", "delete_token") },
+               drop: lambda { |site, url, key|
+                 Net::HTTP::Delete.new(URI("#{site.address}/#{File.basename(url, ".*")}"), "Authorization" => "Bearer #{key}")
+               }),
+      Site.new(name: "envs.sh", address: "https://envs.sh/", field: "file",
+               form: { "secret" => "", "expires" => "720" }, max_bytes: 2_000_000, days: 30,
+               answer: ->(res) { [res.body.strip, res["x-token"]] },
+               drop: lambda { |site, url, key|
+                 Net::HTTP::Post.new(URI(site.address + URI(url).path.delete_prefix("/"))).tap do |r|
+                   r.set_form([["token", key], ["delete", ""]], "multipart/form-data")
+                 end
+               }),
+      # These show a page with the file on it.
+      Site.new(name: "tmpfiles.org", address: "https://tmpfiles.org/api/v1/upload", field: "file",
+               form: { "expire" => "172800" }, max_bytes: 100_000_000, days: 2,
+               answer: ->(res) { [JSON.parse(res.body).dig("data", "url"), nil] }),
+      Site.new(name: "temp.sh", address: "https://temp.sh/upload", field: "file",
+               form: {}, max_bytes: 4_000_000_000, days: 3,
+               answer: ->(res) { [res.body.strip, nil] })
     ].freeze
 
     PICTURES = %w[jpg jpeg png webp tif tiff heic avif].freeze
@@ -299,7 +325,8 @@ else
       when "delete" then delete(args.first.to_i)
       when "undo" then delete(1)
       when "setup" then setup
-      else raise Failed, "usage: share.rb shot [area|screen] [seconds] | file <path> | choose | clip | last | list | delete <number> | undo | setup"
+      when "sites" then { message: "tried in this order: #{SITES.map(&:name).join(", ")}" }
+      else raise Failed, "usage: share.rb shot [area|screen] [seconds] | file <path> | choose | clip | last | list | delete <number> | undo | setup | sites"
       end
     end
 
@@ -369,10 +396,10 @@ else
     end
 
     def clip
-      types = capture("wl-paste", "--list-types").first.lines.map(&:strip)
+      types = capture(*(wayland? ? %w[wl-paste --list-types] : %w[xclip -selection clipboard -o -t TARGETS])).first.lines.map(&:strip)
       # A copied file is also offered as text or a thumbnail: look for it first.
       if types.include?("text/uri-list")
-        uris = capture("wl-paste", "--no-newline", "--type", "text/uri-list").first.lines.map(&:strip)
+        uris = capture(*paste("text/uri-list")).first.lines.map(&:strip)
         uris = uris.reject { |l| l.empty? || l.start_with?("#") }
         raise Failed, "you copied #{uris.size} files; share them one at a time" if uris.size > 1
         return file(URI::DEFAULT_PARSER.unescape(uris[0].sub(%r{\Afile://[^/]*}, "")).force_encoding("UTF-8")) if uris[0]&.start_with?("file://")
@@ -381,10 +408,12 @@ else
       raise Failed, "there is no picture or file in the clipboard" unless type
       in_tmp do |dir|
         path = File.join(dir, "clip.#{CLIPBOARD[type]}")
-        run!("wl-paste", "--type", type, out: path)
+        run!(*paste(type), out: path)
         upload(path, "clipboard.#{CLIPBOARD[type]}")
       end
     end
+
+    def paste(type) = wayland? ? ["wl-paste", "--no-newline", "--type", type] : ["xclip", "-selection", "clipboard", "-o", "-t", type]
 
     def last
       dirs = @settings.values_at(:screenshots, :recordings).map(&:to_s).reject(&:empty?).map { |d| File.expand_path(d) }
@@ -580,30 +609,39 @@ else
     # To the first public site that takes it. It only gets to see the random name.
     def elsewhere(path, name, remote)
       size = File.size(path)
-      problems = SITES.map do |site|
-        next "#{site.name} takes at most #{site.max_mb} MB" if size > site.max_mb * 1_000_000
-        url = send_to(site, path, remote)
-        till = Time.now + site.hours * 3600
-        remember(url: url, site: site.name, name: name, at: Time.now.to_i, until: till.to_i)
+      fitting = SITES.select { |site| size <= site.max_bytes && (!site.pictures || WEB_PICTURES.include?(extension(remote))) }
+      problems = fitting.map do |site|
+        url, key = send_to(site, path, remote)
+        till = Time.now + site.days * 86_400
+        remember(url: url, site: site.name, key: key, name: name, at: Time.now.to_i, until: till.to_i)
         return { url: url, name: name, size: human(size),
                  warning: "your server can't be used (#{@away}), so this went to #{site.name}: public for anyone with the link, " \
-                          "can't be deleted, gone after #{till.strftime("%Y-%m-%d %H:%M")}" }
+                          "until #{till.strftime("%Y-%m-%d")}#{key ? " or /share undo" : "; it can't be deleted earlier"}" }
       rescue StandardError => e
         "#{site.name}: #{e.message}"
       end
-      raise Failed, "your server can't be used (#{@away}), and the public sites didn't take it (#{problems.join("; ")})"
+      problems << "too big" if fitting.empty?
+      raise Failed, "your server can't be used (#{@away}), and no public site took it (#{problems.join("; ")})"
     end
 
     def send_to(site, path, remote)
-      uri = URI(site.address)
       File.open(path, "rb") do |io|
-        req = Net::HTTP::Post.new(uri)
-        req["User-Agent"] = "share.rb"
+        req = Net::HTTP::Post.new(URI(site.address))
         req.set_form([*site.form.to_a, [site.field, io, { filename: remote }]], "multipart/form-data")
-        res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 8, write_timeout: 60, read_timeout: 120) { |h| h.request(req) }
-        raise "it says #{res.code}" unless res.code == "200"
-        site.link.call(res.body.to_s.strip) || raise("no link in its answer")
+        url, key = site.answer.call(ask_site(req))
+        # Its own https address, or it isn't an answer.
+        host = site.name.gsub(".", "\\.")
+        raise "no link in its answer" unless url.to_s.match?(%r{\Ahttps://([a-z0-9-]+\.)*#{host}/[\w./-]+\z})
+        [url, key]
       end
+    end
+
+    def ask_site(req)
+      uri = req.uri
+      req["User-Agent"] = "share.rb"
+      res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: 6, write_timeout: 60, read_timeout: 60) { |h| h.request(req) }
+      raise "it says #{res.code}" unless res.is_a?(Net::HTTPSuccess)
+      res
     end
 
     # A copy without metadata, or the file itself when there is none to remove.
@@ -698,9 +736,7 @@ else
     def delete(number)
       item = history { |items| number.positive? ? items[number - 1] : nil }
       raise Failed, "there is no number #{number} in /share list" unless item
-      if item[:site]
-        raise Failed, "#{item[:name]} is on #{item[:site]} and can't be deleted from here; it goes away #{Time.at(item[:until]).strftime("%Y-%m-%d %H:%M")}"
-      end
+      return delete_elsewhere(item) if item[:site]
       path = File.join(target, File.basename(item[:file]))
       # A server that is still sending the file holds on to it for some seconds.
       deadline = Time.now + 20
@@ -719,6 +755,19 @@ else
       { url: item[:url], message: "deleted #{item[:name]}#{leftover(item[:url])}" }
     end
 
+    def delete_elsewhere(item)
+      site = SITES.find { |x| x.name == item[:site] }
+      gone = Time.at(item[:until]).strftime("%Y-%m-%d")
+      raise Failed, "#{item[:name]} is on #{item[:site]}, which can't delete it; it goes away #{gone}" unless site&.drop && item[:key]
+      begin
+        ask_site(site.drop.call(site, item[:url], item[:key]))
+      rescue StandardError => e
+        raise Failed, "#{item[:site]} didn't delete #{item[:name]}: #{e.message}. It goes away #{gone}"
+      end
+      history { |items| items.reject! { |i| i[:url] == item[:url] } }
+      { url: item[:url], message: "deleted #{item[:name]} from #{item[:site]}" }
+    end
+
     # Is a deleted link still answering?
     def leftover(url)
       8.times do
@@ -731,6 +780,8 @@ else
     end
 
     # --- helpers ------------------------------------------------------------
+
+    def wayland? = !ENV["WAYLAND_DISPLAY"].to_s.empty?
 
     def in_tmp(&block) = Dir.mktmpdir("zchat-share-", &block)
 
@@ -778,7 +829,12 @@ else
       answer[:items].each { |i| puts "#{i[:number]}  #{i[:at]}  #{i[:name]}  #{i[:url]}" }
     elsif text
       puts text
-      IO.popen(["wl-copy"], "w") { |io| io.write(answer[:url]) } if answer[:url] && !answer[:message]
+      copy = ENV["WAYLAND_DISPLAY"].to_s.empty? ? %w[xclip -selection clipboard] : ["wl-copy"]
+      begin
+        IO.popen(copy, "w", out: File::NULL) { |io| io.write(answer[:url]) } if answer[:url] && !answer[:message]
+      rescue Errno::ENOENT
+        warn "#{copy[0]} is not installed: the link was not copied"
+      end
       note = answer[:url] && !answer[:message] ? "Link copied" : "Share"
       system("notify-send", "-a", "zchat", note, answer[:warning] || text, err: File::NULL) unless $stdout.tty?
     end

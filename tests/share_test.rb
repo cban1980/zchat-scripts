@@ -24,6 +24,7 @@ class ShareTest < Minitest::Test
     @pics = "#{@tmp}/pics"
     [@bin, @www, @pics].each { |d| Dir.mkdir(d) }
     @requests = []
+    @posts = []
     @server = TCPServer.new("127.0.0.1", 0)
     @thread = Thread.new { loop { serve(@server.accept) } }
     @thread.report_on_exception = false
@@ -50,10 +51,10 @@ class ShareTest < Minitest::Test
     until (line = io.gets.to_s.strip).empty?
       length = line.split.last.to_i if line.match?(/\Acontent-length:/i)
     end
-    if verb == "POST"
-      (@posts ||= []) << [path, io.read(length)]
-      status, body = @sites.fetch(path)
-      return io.write("HTTP/1.1 #{status} x\r\nContent-Length: #{body.bytesize}\r\n\r\n#{body}")
+    if verb == "POST" || verb == "DELETE"
+      @posts << [verb, path, io.read(length)]
+      status, body, token = @sites.fetch(path.split("/")[1], [503, ""])
+      return io.write("HTTP/1.1 #{status} x\r\nContent-Length: #{body.bytesize}\r\n#{"X-Token: #{token}\r\n" if token}\r\n#{body}")
     end
     io.write(File.file?(file) ? "HTTP/1.1 200 OK\r\nContent-Length: #{File.size(file)}\r\n\r\n" : "HTTP/1.1 404 No\r\nContent-Length: 0\r\n\r\n")
     io.write(File.binread(file)) if verb == "GET" && File.file?(file)
@@ -71,8 +72,8 @@ class ShareTest < Minitest::Test
     File.chmod(0o755, "#{@bin}/#{name}")
   end
 
-  def share(*args, path: "#{@bin}:#{ENV["PATH"]}", hyprland: "x", script: SCRIPT)
-    env = { "PATH" => path, "HYPRLAND_INSTANCE_SIGNATURE" => hyprland, "T" => @tmp, "HOME" => @tmp, "XDG_STATE_HOME" => "#{@tmp}/state",
+  def share(*args, path: "#{@bin}:#{ENV["PATH"]}", hyprland: "x", wayland: "wayland-9", script: SCRIPT)
+    env = { "PATH" => path, "WAYLAND_DISPLAY" => wayland, "HYPRLAND_INSTANCE_SIGNATURE" => hyprland, "T" => @tmp, "HOME" => @tmp, "XDG_STATE_HOME" => "#{@tmp}/state",
             "XDG_RUNTIME_DIR" => @tmp, "TMPDIR" => @tmp, "ZCHAT_SHARE_SETTINGS" => "#{@tmp}/settings.json", "ZCHAT_SHARE_JSON" => "1" }
     out, = Open3.capture2(env, "ruby", "--", script, *args)
     JSON.parse(out, symbolize_names: true)
@@ -189,6 +190,13 @@ class ShareTest < Minitest::Test
     assert_equal "a b.png", share("clip")[:name]
     File.write("#{@tmp}/types", "text/plain\n")
     assert_match(/no picture or file/, share("clip")[:error])
+
+    # On X11.
+    File.write("#{@tmp}/types", "TARGETS\nimage/png\n")
+    system("magick", "-size", "5x5", "xc:red", "png:#{@tmp}/clip")
+    tool "wl-paste", "exit 1"
+    tool "xclip", 'for a; do t=$a; done; if [ "$t" = TARGETS ]; then cat "$T/types"; else cat "$T/clip"; fi'
+    assert_match(/\.png\z/, share("clip", wayland: nil)[:url])
   end
 
   def test_list_and_delete
@@ -227,39 +235,47 @@ class ShareTest < Minitest::Test
     assert_equal({ cancelled: true }, share("setup"))
   end
 
-  # The script, with its public sites replaced by this test's server.
-  def with_sites(first:, second:)
-    @sites = { "/one" => first, "/two" => second }
-    copy = "#{@tmp}/share.rb"
-    base = "http://127.0.0.1:#{@server.addr[1]}"
+  ADDRESSES = { "basepic" => "https://basepic.com/api/v1/images", "pixelvault" => "https://api.pixelvault.dev/v1/images",
+                "envs" => "https://envs.sh/", "tmpfiles" => "https://tmpfiles.org/api/v1/upload", "temp" => "https://temp.sh/upload" }.freeze
+
+  # The script, with its public sites replaced by this test's server. Sites
+  # without an answer here are down.
+  def with_sites(**answers)
+    @sites = answers.transform_keys(&:to_s)
     text = File.read(SCRIPT)
-    assert text.sub!("https://litterbox.catbox.moe/resources/internals/api.php", "#{base}/one")
-    assert text.sub!("https://tmpfiles.org/api/v1/upload", "#{base}/two")
-    File.write(copy, text)
-    copy
+    ADDRESSES.each { |name, address| assert text.gsub!(%("#{address}"), %("http://127.0.0.1:#{@server.addr[1]}/#{name}/")) }
+    File.write("#{@tmp}/share.rb", text)
+    "#{@tmp}/share.rb"
   end
 
-  LITTER = [200, "https://litter.catbox.moe/abc123.png"].freeze
-  TMPFILES = [200, '{"status":"success","data":{"url":"https://tmpfiles.org/12/x.png"}}'].freeze
+  BASEPIC = [201, '{"image_url":"https://basepic.com/Sf9/red.png","delete_key":"k1"}'].freeze
+  VAULT = [201, '{"data":{"url":"https://img.pixelvault.dev/anonymous/anon_1.png","delete_token":"k2"}}'].freeze
 
   def test_fallback_when_the_folder_is_away
-    script = with_sites(first: LITTER, second: TMPFILES)
+    script = with_sites(basepic: BASEPIC)
     photo = picture("secret-name.png")
     configure(folder: "#{@tmp}/unmounted/u")
     assert_match(/Is the disk mounted.*fallback/, share("file", photo, script: script)[:error])
-    assert_nil @posts, "uploaded without being asked to"
+    assert_empty @posts, "uploaded without being asked to"
 
     configure(folder: "#{@tmp}/unmounted/u", fallback: true)
     answer = share("file", photo, script: script)
-    assert_equal LITTER[1], answer[:url]
-    assert_match(/disk mounted.*litterbox.catbox.moe.*public.*can't be deleted/, answer[:warning])
-    body = @posts.last[1]
-    assert_includes body, "72h"
+    assert_equal "https://basepic.com/Sf9/red.png", answer[:url]
+    assert_match(/disk mounted.*basepic.com: public.*undo/, answer[:warning])
+    body = @posts.last[2]
+    assert_includes body, "expires_in_days"
     assert_includes body, "\x89PNG".b
     refute_includes body, "secret-name"
-    assert_equal "secret-name.png (on litterbox.catbox.moe)", share("list", script: script)[:items][0][:name]
-    assert_match(/can't be deleted from here/, share("undo", script: script)[:error])
-    assert_equal LITTER[1], share("shot", script: script)[:url]
+    assert_equal "secret-name.png (on basepic.com)", share("list", script: script)[:items][0][:name]
+    assert share("shot", script: script)[:url]
+
+    # Deleting works without your own server.
+    assert_equal "deleted screenshot.png from basepic.com", share("undo", script: script)[:message]
+    assert_equal ["DELETE", "/basepic//Sf9"], @posts.last[0, 2]
+    assert_empty share("list", script: script)[:items]
+    share("file", photo, script: script)
+    @sites = {}
+    assert_match(/basepic.com didn't delete.*503/, share("undo", script: script)[:error])
 
     # What is gone from the site is gone from the list.
     history = "#{@tmp}/state/zchat-share/history.json"
@@ -269,28 +285,44 @@ class ShareTest < Minitest::Test
 
   def test_fallback_when_the_disk_server_is_gone
     closed = TCPServer.new("127.0.0.1", 0).then { |s| s.addr[1].tap { s.close } }
-    script = with_sites(first: [503, "busy"], second: TMPFILES)
+    script = with_sites(pixelvault: VAULT)
     FileUtils.mkdir_p("#{@tmp}/gvfs/smb-share:server=127.0.0.1:#{closed},share=data/www")
     configure(folder: "smb://127.0.0.1:#{closed}/data/www/u", fallback: true)
     answer = share("file", picture("a.png"), script: script)
-    assert_equal "https://tmpfiles.org/dl/12/x.png", answer[:url]
+    assert_equal "https://img.pixelvault.dev/anonymous/anon_1.png", answer[:url]
     assert_match(/127.0.0.1 doesn't answer/, answer[:warning])
+    assert share("undo", script: script)[:message]
+    assert_equal ["DELETE", "/pixelvault//anon_1"], @posts.last[0, 2]
   end
 
   def test_fallback_when_the_web_address_is_down
-    script = with_sites(first: LITTER, second: TMPFILES)
+    script = with_sites(envs: [200, "https://envs.sh/abc.png\n", "k3"])
     configure(url: "http://127.0.0.1:#{@server.addr[1]}/nowhere", fallback: true)
     answer = share("file", picture("a.png"), script: script)
-    assert_equal LITTER[1], answer[:url]
+    assert_equal "https://envs.sh/abc.png", answer[:url]
     assert_match(/doesn't show the file: the server says 404/, answer[:warning])
     assert_equal ["index.html"], Dir.children("#{@www}/u")
+    assert share("undo", script: script)[:message]
+    assert_equal ["POST", "/envs/abc.png"], @posts.last[0, 2]
+    assert_includes @posts.last[2], "k3"
+  end
+
+  def test_fallback_for_other_files
+    script = with_sites(basepic: BASEPIC, tmpfiles: [200, '{"data":{"url":"https://tmpfiles.org/12/x.txt"}}'])
+    configure(folder: "#{@tmp}/unmounted/u", fallback: true)
+    File.write("#{@pics}/a.txt", "hello")
+    answer = share("file", "#{@pics}/a.txt", script: script)
+    assert_equal "https://tmpfiles.org/12/x.txt", answer[:url]
+    assert_match(/can't be deleted earlier/, answer[:warning])
+    assert_match(/can't delete it; it goes away/, share("undo", script: script)[:error])
+    refute(@posts.any? { |post| post[1].start_with?("/basepic") }, "sent text to a picture site")
   end
 
   def test_no_public_site_takes_it
-    script = with_sites(first: [200, "<b>No</b> https://evil.example/x"], second: [429, ""])
+    script = with_sites(basepic: [200, '{"image_url":"https://evil.example/x"}'], envs: [200, "https://notenvs.sh/x"], temp: [429, ""])
     configure(folder: "#{@tmp}/unmounted/u", fallback: true)
     error = share("file", picture("a.png"), script: script)[:error]
-    assert_match(/litterbox.catbox.moe: no link in its answer; tmpfiles.org: it says 429/, error)
+    assert_match(/basepic.com: no link in its answer; pixelvault.dev: it says 503; envs.sh: no link.*temp.sh: it says 429/, error)
   end
 
   def test_setup_problems

@@ -75,11 +75,11 @@ Then:
 
 Links are long and random, and an empty `index.html` keeps visitors from listing the folder. Anyone who has a link can open it. Pictures and videos are copied without location, camera and other metadata, and aren't shared if that fails; other files, such as PDFs, are shared as they are. Hidden files and keys are refused, and web pages and SVGs are shared as text. After a delete, a cache in front of the server (Cloudflare keeps pictures for about four hours) can still have a copy; the script tells you if so.
 
-When your server can't be reached (the disk is away, or the web address doesn't show the file), the script says so. With `fallback` on in `/share settings`, the file goes to a public site instead: [Litterbox](https://litterbox.catbox.moe) (deleted after 3 days), or [tmpfiles.org](https://tmpfiles.org) (2 days) if that fails. That is off by default, because those files leave your own server and can't be deleted early. The message always says where a file went.
+When your server can't be reached (the disk is away, or the web address doesn't show the file), the script says so. With `fallback` on in `/share settings`, the file goes to a public site instead. Pictures: [BasePic](https://basepic.com), [PixelVault](https://pixelvault.dev), then [envs.sh](https://envs.sh); these links show the picture itself, last 30 days, and `/share undo` deletes them. Other and bigger files: envs.sh (up to 2 MB), [tmpfiles.org](https://tmpfiles.org) (2 days) or [temp.sh](https://temp.sh) (3 days); the last two can't delete early. `fallback` is off by default, because those files leave your own server. The message always says where a file went.
 
 It also works without zchat, for a hotkey: `ruby share.rb shot` copies the link and shows a notification. It uses the same settings.
 
-Needs `flameshot` (or, on Wayland, `grim` and `slurp`: no drawing), `wl-clipboard`, ImageMagick, `ffmpeg` for videos, `zenity` to choose files, and a `ruby` command.
+Needs `flameshot` (or, on Wayland, `grim` and `slurp`: no drawing), `wl-clipboard` (`xclip` on X11), ImageMagick, `ffmpeg` for videos, `zenity` to choose files, and a `ruby` command.
 
 Tests: `ruby tests/share_test.rb` (a local web server, no real screen or clipboard).
 
